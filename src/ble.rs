@@ -466,15 +466,18 @@ impl Base64HexBytes {
     }
 }
 
-/// Decode the kettle (H7175) on-base frame `AA 17 ..` from an IoT
-/// status push. Observed 2026-12-06: lifted = `AA 17 00 02 02`,
-/// back on base = `AA 17 00 00 00`. Byte 4 is the flag
-/// (homebridge-govee reads it the same way). Only the two observed
-/// flag values are trusted; anything else returns None.
+/// Decode the kettle (H7175) on-base frame `AA 17 00 <status> ..` from an
+/// IoT status push. Byte 3 is the status, as decoded for the H7170 in
+/// upstream wez/govee2mqtt PR #734:
+/// * `00` on the base (H7175 sent `AA 17 00 00 00` when put back, 2026-12-06)
+/// * `01` heating stopped, out of water (boil-dry); still on the base
+/// * `02` lifted off the base (H7175 sent `AA 17 00 02 02` when lifted)
+///
+/// Any other value returns None.
 pub fn decode_kettle_on_base(data: &[u8]) -> Option<bool> {
     match data {
-        [0xAA, 0x17, _, _, 0x00, ..] => Some(true),
-        [0xAA, 0x17, _, _, 0x02, ..] => Some(false),
+        [0xAA, 0x17, 0x00, 0x00 | 0x01, _, ..] => Some(true),
+        [0xAA, 0x17, 0x00, 0x02, _, ..] => Some(false),
         _ => None,
     }
 }
@@ -664,9 +667,19 @@ mod kettle_on_base_test {
         );
         assert_eq!(decode_kettle_on_base(&[0xAA, 0x17]), None);
         assert_eq!(decode_kettle_on_base(&[0xAA, 0x17, 0x00, 0x00]), None);
-        // Unobserved flag values are not trusted either way
-        assert_eq!(decode_kettle_on_base(&[0xAA, 0x17, 0x00, 0x01, 0x01]), None);
-        assert_eq!(decode_kettle_on_base(&[0xAA, 0x17, 0x00, 0x00, 0xFF]), None);
+        // Boil-dry (upstream PR #734, H7170 capture) is still on the base
+        assert_eq!(
+            decode_kettle_on_base(&frame("qhcAAQAAAAAAAAAAAAAAAAAAALw=")),
+            Some(true)
+        );
+        // H7170 lifted frame has 00 in byte 4: byte 3 is the status
+        assert_eq!(
+            decode_kettle_on_base(&frame("qhcAAgAAAAAAAAAAAAAAAAAAAL8=")),
+            Some(false)
+        );
+        // Unknown status values are not trusted either way
+        assert_eq!(decode_kettle_on_base(&[0xAA, 0x17, 0x00, 0x03, 0x00]), None);
+        assert_eq!(decode_kettle_on_base(&[0xAA, 0x17, 0x01, 0x00, 0x00]), None);
         assert!(is_kettle_on_base_frame(&[0xAA, 0x17, 0x00]));
         assert!(!is_kettle_on_base_frame(&[0xAA, 0x10, 0x01]));
     }
