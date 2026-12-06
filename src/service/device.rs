@@ -41,6 +41,9 @@ pub struct Device {
     pub humidifier_work_mode: Option<u8>,
     pub humidifier_param_by_mode: HashMap<u8, u8>,
 
+    /// Kettle (H7175) on-base flag from its IoT status frames
+    pub kettle_on_base: Option<bool>,
+
     pub last_polled: Option<DateTime<Utc>>,
 
     active_scene: Option<ActiveSceneInfo>,
@@ -179,6 +182,10 @@ impl Device {
 
     pub fn set_nightlight_state(&mut self, params: NotifyHumidifierNightlightParams) {
         self.nightlight_state.replace(params);
+    }
+
+    pub fn set_kettle_on_base(&mut self, on_base: bool) {
+        self.kettle_on_base.replace(on_base);
     }
 
     pub fn set_target_humidity(&mut self, percent: u8) {

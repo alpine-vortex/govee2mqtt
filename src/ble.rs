@@ -460,6 +460,27 @@ impl Base64HexBytes {
     pub fn with_bytes(bytes: Vec<u8>) -> Self {
         Self(HexBytes(finish(bytes)))
     }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0 .0
+    }
+}
+
+/// Decode the kettle (H7175) on-base frame `AA 17 ..` from an IoT
+/// status push. Observed 2026-12-06: lifted = `AA 17 00 02 02`,
+/// back on base = `AA 17 00 00 00`. Byte 4 is the flag
+/// (homebridge-govee reads it the same way). Only the two observed
+/// flag values are trusted; anything else returns None.
+pub fn decode_kettle_on_base(data: &[u8]) -> Option<bool> {
+    match data {
+        [0xAA, 0x17, _, _, 0x00, ..] => Some(true),
+        [0xAA, 0x17, _, _, 0x02, ..] => Some(false),
+        _ => None,
+    }
+}
+
+pub fn is_kettle_on_base_frame(data: &[u8]) -> bool {
+    data.starts_with(&[0xAA, 0x17])
 }
 
 impl<'de> Deserialize<'de> for Base64HexBytes {
@@ -614,5 +635,39 @@ a3 ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c
 33 05 04 d4 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 e6
 "
         );
+    }
+}
+
+#[cfg(test)]
+mod kettle_on_base_test {
+    use super::*;
+
+    fn frame(b64: &str) -> Vec<u8> {
+        data_encoding::BASE64.decode(b64.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn kettle_on_base() {
+        // Captured from a real H7175: lifted, then put back
+        assert_eq!(
+            decode_kettle_on_base(&frame("qhcAAgIAAAAAAAAAAAAAAAAAAL0=")),
+            Some(false)
+        );
+        assert_eq!(
+            decode_kettle_on_base(&frame("qhcAAAAAAAAAAAAAAAAAAAAAAL0=")),
+            Some(true)
+        );
+        // Other frames are not the on-base flag
+        assert_eq!(
+            decode_kettle_on_base(&frame("qhABIygBAAAAAAAAAAAAAAAAALE=")),
+            None
+        );
+        assert_eq!(decode_kettle_on_base(&[0xAA, 0x17]), None);
+        assert_eq!(decode_kettle_on_base(&[0xAA, 0x17, 0x00, 0x00]), None);
+        // Unobserved flag values are not trusted either way
+        assert_eq!(decode_kettle_on_base(&[0xAA, 0x17, 0x00, 0x01, 0x01]), None);
+        assert_eq!(decode_kettle_on_base(&[0xAA, 0x17, 0x00, 0x00, 0xFF]), None);
+        assert!(is_kettle_on_base_frame(&[0xAA, 0x17, 0x00]));
+        assert!(!is_kettle_on_base_frame(&[0xAA, 0x10, 0x01]));
     }
 }

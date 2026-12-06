@@ -1,4 +1,7 @@
-use crate::ble::{Base64HexBytes, GoveeBlePacket, HumidifierAutoMode, NotifyHumidifierMode};
+use crate::ble::{
+    decode_kettle_on_base, is_kettle_on_base_frame, Base64HexBytes, GoveeBlePacket,
+    HumidifierAutoMode, NotifyHumidifierMode,
+};
 use crate::lan_api::{DeviceColor, DeviceStatus};
 use crate::platform_api::from_json;
 use crate::service::state::StateHandle;
@@ -416,6 +419,16 @@ async fn run_iot_subscriber(
 
                                 if let Some(op) = &packet.op {
                                     for cmd in &op.command {
+                                        if sku == "H7175" {
+                                            let bytes = cmd.as_bytes();
+                                            if let Some(on_base) = decode_kettle_on_base(bytes) {
+                                                device.set_kettle_on_base(on_base);
+                                            } else if is_kettle_on_base_frame(bytes) {
+                                                log::warn!(
+                                                    "Unrecognized kettle on-base frame {bytes:02X?} for {sku}"
+                                                );
+                                            }
+                                        }
                                         let decoded = cmd.decode_for_sku(sku);
                                         log::debug!("Decoded: {decoded:?} for {sku}");
                                         match decoded {
