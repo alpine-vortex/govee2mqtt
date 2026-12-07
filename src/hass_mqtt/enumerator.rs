@@ -164,6 +164,7 @@ pub async fn enumerate_entities_for_device(
         entities.add(KettleBinarySensor::new(d, state, KettleFlag::OutOfWater));
         entities.add(KettleSensor::new(d, state, KettleValue::HeatingState));
         entities.add(KettleSensor::new(d, state, KettleValue::KeepWarmRemaining));
+        entities.add(KettleSensor::new(d, state, KettleValue::ScheduledStart));
     }
 
     if d.supports_rgb() || d.get_color_temperature_range().is_some() || d.supports_brightness() {

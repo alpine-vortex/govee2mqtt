@@ -318,6 +318,8 @@ pub enum KettleValue {
     HeatingState,
     /// `AA 22`: keep-warm minutes left; 0 while keep warm is off
     KeepWarmRemaining,
+    /// `AA 23`: when a scheduled start begins; unknown while none is set
+    ScheduledStart,
 }
 
 /// A kettle (H7175) sensor decoded from its IoT status frames.
@@ -331,6 +333,10 @@ pub struct KettleSensor {
 
 impl KettleSensor {
     pub fn new(device: &ServiceDevice, state: &StateHandle, value: KettleValue) -> Self {
+        let device_class = match value {
+            KettleValue::ScheduledStart => Some("timestamp"),
+            _ => None,
+        };
         let (suffix, name, icon, unit) = match value {
             KettleValue::HeatingState => {
                 ("heating-state", "Heating State", "mdi:kettle-steam", None)
@@ -340,6 +346,12 @@ impl KettleSensor {
                 "Keep Warm Remaining",
                 "mdi:timer-sand",
                 Some("min"),
+            ),
+            KettleValue::ScheduledStart => (
+                "scheduled-start",
+                "Scheduled Start",
+                "mdi:clock-start",
+                None,
             ),
         };
         let unique_id = format!("sensor-{id}-{suffix}", id = topic_safe_id(device));
@@ -353,7 +365,7 @@ impl KettleSensor {
                     origin: Origin::default(),
                     device: Device::for_device(device),
                     unique_id: unique_id.clone(),
-                    device_class: None,
+                    device_class,
                     icon: Some(icon.to_string()),
                 },
                 state_topic: format!("gv2mqtt/sensor/{unique_id}/state"),
@@ -388,6 +400,14 @@ impl EntityInstance for KettleSensor {
                     if enabled { remaining } else { 0 }.to_string()
                 })
             }
+            // HA reads the payload "None" as unknown
+            KettleValue::ScheduledStart => device.kettle_schedule.as_ref().map(|s| {
+                if s.enabled {
+                    s.start.to_rfc3339()
+                } else {
+                    "None".to_string()
+                }
+            }),
         };
         match value {
             Some(value) => self.sensor.notify_state(client, &value).await,

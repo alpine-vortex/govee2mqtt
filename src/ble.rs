@@ -494,11 +494,12 @@ pub fn decode_kettle_out_of_water(data: &[u8]) -> Option<bool> {
 
 /// Kettle heating state from the status form of `AA 19 <state> 00 ..`
 /// (upstream PR #734, H7170): 00 idle, 01 heating, 02 target reached and
-/// keeping warm. Longer `AA 19` pushes with a non-zero tail are not the
+/// keeping warm. The H7175 also sends 06 while a scheduled start is set
+/// (2026-12-06). Longer `AA 19` pushes with a non-zero tail are not the
 /// status form and return None, as do unknown states.
 pub fn decode_kettle_heating_state(data: &[u8]) -> Option<u8> {
     match data {
-        [0xAA, 0x19, state @ (0x00 | 0x01 | 0x02), rest @ .., _checksum]
+        [0xAA, 0x19, state @ (0x00 | 0x01 | 0x02 | 0x06), rest @ .., _checksum]
             if rest.iter().all(|b| *b == 0) =>
         {
             Some(*state)
@@ -512,6 +513,7 @@ pub fn kettle_heating_state_label(state: u8) -> Option<&'static str> {
         0x00 => Some("Idle"),
         0x01 => Some("Heating"),
         0x02 => Some("Keeping warm"),
+        0x06 => Some("Scheduled"),
         _ => None,
     }
 }
@@ -526,6 +528,22 @@ pub fn decode_kettle_keep_warm(data: &[u8]) -> Option<(bool, u8, u8)> {
         [0xAA | 0x3A, 0x22, enabled @ (0x00 | 0x01), 0x00, total, remaining, ..] => {
             Some((*enabled == 1, *total, *remaining))
         }
+        _ => None,
+    }
+}
+
+/// Kettle scheduled start `AA 23 <enabled> <minutes hi> <minutes lo> <id x4> ..`
+/// (H7175, 2026-12-06): minutes from now until the start, plus four bytes
+/// that differ per schedule. Set at 16:13:17 for 21:12 gave
+/// `AA 23 01 01 2C 6B 16 40 6E` (300 minutes); cancelling sent the same
+/// with enabled 00. Returns (enabled, minutes, id).
+pub fn decode_kettle_schedule(data: &[u8]) -> Option<(bool, u16, [u8; 4])> {
+    match data {
+        [0xAA, 0x23, enabled @ (0x00 | 0x01), hi, lo, a, b, c, d, ..] => Some((
+            *enabled == 1,
+            u16::from_be_bytes([*hi, *lo]),
+            [*a, *b, *c, *d],
+        )),
         _ => None,
     }
 }
@@ -764,6 +782,29 @@ mod kettle_on_base_test {
             Some((true, 30, 30))
         );
         assert_eq!(decode_kettle_keep_warm(&[0xAA, 0x22, 0x00]), None);
+        // Scheduled start: set, then cancelled (H7175 captures)
+        assert_eq!(
+            decode_kettle_heating_state(&frame("qhkGAAAAAAAAAAAAAAAAAAAAALU=")),
+            Some(6)
+        );
+        assert_eq!(kettle_heating_state_label(6), Some("Scheduled"));
+        assert_eq!(
+            decode_kettle_schedule(&frame("qiMBASxrFkBuAAAAAAAAAAAAAPY=")),
+            Some((true, 300, [0x6B, 0x16, 0x40, 0x6E]))
+        );
+        assert_eq!(
+            decode_kettle_schedule(&frame("qiMAASxrFkBuAAAAAAAAAAAAAPc=")),
+            Some((false, 300, [0x6B, 0x16, 0x40, 0x6E]))
+        );
+        assert_eq!(
+            decode_kettle_schedule(&frame("qiMBAO9rFjISAAAAAAAAAAAAADo=")),
+            Some((true, 239, [0x6B, 0x16, 0x32, 0x12]))
+        );
+        assert_eq!(
+            decode_kettle_schedule(&frame("qiMAAAAAAAAAAAAAAAAAAAAAAIk=")),
+            Some((false, 0, [0, 0, 0, 0]))
+        );
+        assert_eq!(decode_kettle_schedule(&[0xAA, 0x23, 0x01, 0x01]), None);
         // Out of water: only status 01
         assert_eq!(
             decode_kettle_out_of_water(&frame("qhcAAQAAAAAAAAAAAAAAAAAAALw=")),
