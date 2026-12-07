@@ -1,4 +1,7 @@
-use crate::ble::NotifyHumidifierNightlightParams;
+use crate::ble::{
+    decode_kettle_heating_state, decode_kettle_keep_warm, decode_kettle_on_base,
+    decode_kettle_out_of_water, is_kettle_on_base_frame, NotifyHumidifierNightlightParams,
+};
 use crate::commands::serve::POLL_INTERVAL;
 use crate::lan_api::{DeviceColor, DeviceStatus as LanDeviceStatus, LanDevice};
 use crate::platform_api::{
@@ -45,6 +48,10 @@ pub struct Device {
     pub kettle_on_base: Option<bool>,
     /// Kettle (H7175) boil-dry flag from the same frame
     pub kettle_out_of_water: Option<bool>,
+    /// Kettle (H7175) heating state, `AA 19` (0 idle, 1 heating, 2 keeping warm)
+    pub kettle_heating_state: Option<u8>,
+    /// Kettle (H7175) keep warm (enabled, total, remaining minutes), `AA 22`
+    pub kettle_keep_warm: Option<(bool, u8, u8)>,
 
     pub last_polled: Option<DateTime<Utc>>,
 
@@ -188,6 +195,32 @@ impl Device {
 
     pub fn set_kettle_on_base(&mut self, on_base: bool) {
         self.kettle_on_base.replace(on_base);
+    }
+
+    /// Update the kettle (H7175) fields from one IoT status frame.
+    pub fn apply_kettle_frame(&mut self, bytes: &[u8]) {
+        if let Some(on_base) = decode_kettle_on_base(bytes) {
+            self.set_kettle_on_base(on_base);
+            if let Some(dry) = decode_kettle_out_of_water(bytes) {
+                self.set_kettle_out_of_water(dry);
+            }
+        } else if is_kettle_on_base_frame(bytes) {
+            log::warn!("Unrecognized kettle on-base frame {bytes:02X?} for {self}");
+        }
+        if let Some(state) = decode_kettle_heating_state(bytes) {
+            self.set_kettle_heating_state(state);
+        }
+        if let Some(keep_warm) = decode_kettle_keep_warm(bytes) {
+            self.set_kettle_keep_warm(keep_warm);
+        }
+    }
+
+    pub fn set_kettle_heating_state(&mut self, state: u8) {
+        self.kettle_heating_state.replace(state);
+    }
+
+    pub fn set_kettle_keep_warm(&mut self, keep_warm: (bool, u8, u8)) {
+        self.kettle_keep_warm.replace(keep_warm);
     }
 
     pub fn set_kettle_out_of_water(&mut self, out_of_water: bool) {

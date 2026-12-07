@@ -492,6 +492,41 @@ pub fn decode_kettle_out_of_water(data: &[u8]) -> Option<bool> {
     }
 }
 
+/// Kettle heating state from the status form of `AA 19 <state> 00 ..`
+/// (upstream PR #734, H7170): 00 idle, 01 heating, 02 target reached and
+/// keeping warm. Longer `AA 19` pushes with a non-zero tail are not the
+/// status form and return None, as do unknown states.
+pub fn decode_kettle_heating_state(data: &[u8]) -> Option<u8> {
+    match data {
+        [0xAA, 0x19, state @ (0x00 | 0x01 | 0x02), rest @ .., _checksum]
+            if rest.iter().all(|b| *b == 0) =>
+        {
+            Some(*state)
+        }
+        _ => None,
+    }
+}
+
+pub fn kettle_heating_state_label(state: u8) -> Option<&'static str> {
+    match state {
+        0x00 => Some("Idle"),
+        0x01 => Some("Heating"),
+        0x02 => Some("Keeping warm"),
+        _ => None,
+    }
+}
+
+/// Kettle keep-warm frame `AA 22 <enabled> 00 <total> <remaining> ..`
+/// (upstream PR #734, H7170). Returns (enabled, total, remaining) minutes.
+pub fn decode_kettle_keep_warm(data: &[u8]) -> Option<(bool, u8, u8)> {
+    match data {
+        [0xAA, 0x22, enabled @ (0x00 | 0x01), 0x00, total, remaining, ..] => {
+            Some((*enabled == 1, *total, *remaining))
+        }
+        _ => None,
+    }
+}
+
 pub fn is_kettle_on_base_frame(data: &[u8]) -> bool {
     data.starts_with(&[0xAA, 0x17])
 }
@@ -691,6 +726,36 @@ mod kettle_on_base_test {
         assert_eq!(decode_kettle_on_base(&[0xAA, 0x17, 0x00, 0x03, 0x00]), None);
         assert_eq!(decode_kettle_on_base(&[0xAA, 0x17, 0x01, 0x00, 0x00]), None);
         assert!(is_kettle_on_base_frame(&[0xAA, 0x17, 0x00]));
+        // Heating state: captured H7175 idle, H7170 heating/keeping warm
+        assert_eq!(
+            decode_kettle_heating_state(&frame("qhkAAAAAAAAAAAAAAAAAAAAAALM=")),
+            Some(0)
+        );
+        assert_eq!(
+            decode_kettle_heating_state(&frame("qhkBAAAAAAAAAAAAAAAAAAAAALI=")),
+            Some(1)
+        );
+        assert_eq!(
+            decode_kettle_heating_state(&frame("qhkCAAAAAAAAAAAAAAAAAAAAALE=")),
+            Some(2)
+        );
+        // The longer push form is not the status form
+        assert_eq!(
+            decode_kettle_heating_state(&frame("qhkENToyNjoxAAAAWHABEJx6AGg=")),
+            None
+        );
+        assert_eq!(kettle_heating_state_label(2), Some("Keeping warm"));
+        assert_eq!(kettle_heating_state_label(7), None);
+        // Keep warm: H7175 (off, 30 min) and H7170 (on, 120 total, 98 left)
+        assert_eq!(
+            decode_kettle_keep_warm(&frame("qiIAAB4eAAAAAAAAAAAAAAAAAIg=")),
+            Some((false, 30, 30))
+        );
+        assert_eq!(
+            decode_kettle_keep_warm(&frame("qiIBAHhiAAAAAAAAAAAAAAAAAJM=")),
+            Some((true, 120, 98))
+        );
+        assert_eq!(decode_kettle_keep_warm(&[0xAA, 0x22, 0x00]), None);
         // Out of water: only status 01
         assert_eq!(
             decode_kettle_out_of_water(&frame("qhcAAQAAAAAAAAAAAAAAAAAAALw=")),

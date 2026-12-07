@@ -8,7 +8,9 @@ use crate::hass_mqtt::light::DeviceLight;
 use crate::hass_mqtt::number::WorkModeNumber;
 use crate::hass_mqtt::scene::SceneConfig;
 use crate::hass_mqtt::select::{SceneModeSelect, WorkModeSelect};
-use crate::hass_mqtt::sensor::{CapabilitySensor, DeviceStatusDiagnostic, GlobalFixedDiagnostic};
+use crate::hass_mqtt::sensor::{
+    CapabilitySensor, DeviceStatusDiagnostic, GlobalFixedDiagnostic, KettleSensor, KettleValue,
+};
 use crate::hass_mqtt::switch::CapabilitySwitch;
 use crate::hass_mqtt::work_mode::ParsedWorkMode;
 use crate::platform_api::{DeviceCapability, DeviceCapabilityKind, DeviceType};
@@ -160,6 +162,8 @@ pub async fn enumerate_entities_for_device(
     if d.sku == "H7175" {
         entities.add(KettleBinarySensor::new(d, state, KettleFlag::OnBase));
         entities.add(KettleBinarySensor::new(d, state, KettleFlag::OutOfWater));
+        entities.add(KettleSensor::new(d, state, KettleValue::HeatingState));
+        entities.add(KettleSensor::new(d, state, KettleValue::KeepWarmRemaining));
     }
 
     if d.supports_rgb() || d.get_color_temperature_range().is_some() || d.supports_brightness() {
