@@ -460,6 +460,96 @@ impl Base64HexBytes {
     pub fn with_bytes(bytes: Vec<u8>) -> Self {
         Self(HexBytes(finish(bytes)))
     }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0 .0
+    }
+}
+
+/// Decode the kettle (H7175) on-base frame `AA 17 00 <status> ..` from an
+/// IoT status push. Byte 3 is the status, as decoded for the H7170 in
+/// upstream wez/govee2mqtt PR #734:
+/// * `00` on the base (H7175 sent `AA 17 00 00 00` when put back, 2026-12-06)
+/// * `01` heating stopped, out of water (boil-dry); still on the base
+/// * `02` lifted off the base (H7175 sent `AA 17 00 02 02` when lifted)
+///
+/// Any other value returns None.
+pub fn decode_kettle_on_base(data: &[u8]) -> Option<bool> {
+    match data {
+        [0xAA, 0x17, 0x00, 0x00 | 0x01, _, ..] => Some(true),
+        [0xAA, 0x17, 0x00, 0x02, _, ..] => Some(false),
+        _ => None,
+    }
+}
+
+/// Out of water (boil-dry) from the same `AA 17 00 <status>` frame:
+/// status `01` until the kettle is lifted (`02`) or reports `00`.
+pub fn decode_kettle_out_of_water(data: &[u8]) -> Option<bool> {
+    match data {
+        [0xAA, 0x17, 0x00, 0x01, _, ..] => Some(true),
+        [0xAA, 0x17, 0x00, 0x00 | 0x02, _, ..] => Some(false),
+        _ => None,
+    }
+}
+
+/// Kettle heating state from the status form of `AA 19 <state> 00 ..`
+/// (upstream PR #734, H7170): 00 idle, 01 heating, 02 target reached and
+/// keeping warm. The H7175 also sends 06 while a scheduled start is set
+/// (2026-12-06). Longer `AA 19` pushes with a non-zero tail are not the
+/// status form and return None, as do unknown states.
+pub fn decode_kettle_heating_state(data: &[u8]) -> Option<u8> {
+    match data {
+        [0xAA, 0x19, state @ (0x00 | 0x01 | 0x02 | 0x06), rest @ .., _checksum]
+            if rest.iter().all(|b| *b == 0) =>
+        {
+            Some(*state)
+        }
+        _ => None,
+    }
+}
+
+pub fn kettle_heating_state_label(state: u8) -> Option<&'static str> {
+    match state {
+        0x00 => Some("Idle"),
+        0x01 => Some("Heating"),
+        0x02 => Some("Keeping warm"),
+        0x06 => Some("Scheduled"),
+        _ => None,
+    }
+}
+
+/// Kettle keep-warm frame `AA 22 <enabled> 00 <total> <remaining> ..`
+/// (upstream PR #734, H7170). Returns (enabled, total, remaining) minutes.
+/// The H7175 also echoes the app's write as `3A 22 ..` in a `multiSync`
+/// push: turning keep warm on at 16:11 on 2026-12-06 arrived only as
+/// `3A 22 01 00 1E 1E`, and turning it off as `AA 22 00 00 1E 1E`.
+pub fn decode_kettle_keep_warm(data: &[u8]) -> Option<(bool, u8, u8)> {
+    match data {
+        [0xAA | 0x3A, 0x22, enabled @ (0x00 | 0x01), 0x00, total, remaining, ..] => {
+            Some((*enabled == 1, *total, *remaining))
+        }
+        _ => None,
+    }
+}
+
+/// Kettle scheduled start `AA 23 <enabled> <minutes hi> <minutes lo> <id x4> ..`
+/// (H7175, 2026-12-06): minutes from now until the start, plus four bytes
+/// that differ per schedule. Set at 16:13:17 for 21:12 gave
+/// `AA 23 01 01 2C 6B 16 40 6E` (300 minutes); cancelling sent the same
+/// with enabled 00. Returns (enabled, minutes, id).
+pub fn decode_kettle_schedule(data: &[u8]) -> Option<(bool, u16, [u8; 4])> {
+    match data {
+        [0xAA, 0x23, enabled @ (0x00 | 0x01), hi, lo, a, b, c, d, ..] => Some((
+            *enabled == 1,
+            u16::from_be_bytes([*hi, *lo]),
+            [*a, *b, *c, *d],
+        )),
+        _ => None,
+    }
+}
+
+pub fn is_kettle_on_base_frame(data: &[u8]) -> bool {
+    data.starts_with(&[0xAA, 0x17])
 }
 
 impl<'de> Deserialize<'de> for Base64HexBytes {
@@ -614,5 +704,124 @@ a3 ff 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 5c
 33 05 04 d4 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 e6
 "
         );
+    }
+}
+
+#[cfg(test)]
+mod kettle_on_base_test {
+    use super::*;
+
+    fn frame(b64: &str) -> Vec<u8> {
+        data_encoding::BASE64.decode(b64.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn kettle_on_base() {
+        // Captured from a real H7175: lifted, then put back
+        assert_eq!(
+            decode_kettle_on_base(&frame("qhcAAgIAAAAAAAAAAAAAAAAAAL0=")),
+            Some(false)
+        );
+        assert_eq!(
+            decode_kettle_on_base(&frame("qhcAAAAAAAAAAAAAAAAAAAAAAL0=")),
+            Some(true)
+        );
+        // Other frames are not the on-base flag
+        assert_eq!(
+            decode_kettle_on_base(&frame("qhABIygBAAAAAAAAAAAAAAAAALE=")),
+            None
+        );
+        assert_eq!(decode_kettle_on_base(&[0xAA, 0x17]), None);
+        assert_eq!(decode_kettle_on_base(&[0xAA, 0x17, 0x00, 0x00]), None);
+        // Boil-dry (upstream PR #734, H7170 capture) is still on the base
+        assert_eq!(
+            decode_kettle_on_base(&frame("qhcAAQAAAAAAAAAAAAAAAAAAALw=")),
+            Some(true)
+        );
+        // H7170 lifted frame has 00 in byte 4: byte 3 is the status
+        assert_eq!(
+            decode_kettle_on_base(&frame("qhcAAgAAAAAAAAAAAAAAAAAAAL8=")),
+            Some(false)
+        );
+        // Unknown status values are not trusted either way
+        assert_eq!(decode_kettle_on_base(&[0xAA, 0x17, 0x00, 0x03, 0x00]), None);
+        assert_eq!(decode_kettle_on_base(&[0xAA, 0x17, 0x01, 0x00, 0x00]), None);
+        assert!(is_kettle_on_base_frame(&[0xAA, 0x17, 0x00]));
+        // Heating state: captured H7175 idle, H7170 heating/keeping warm
+        assert_eq!(
+            decode_kettle_heating_state(&frame("qhkAAAAAAAAAAAAAAAAAAAAAALM=")),
+            Some(0)
+        );
+        assert_eq!(
+            decode_kettle_heating_state(&frame("qhkBAAAAAAAAAAAAAAAAAAAAALI=")),
+            Some(1)
+        );
+        assert_eq!(
+            decode_kettle_heating_state(&frame("qhkCAAAAAAAAAAAAAAAAAAAAALE=")),
+            Some(2)
+        );
+        // The longer push form is not the status form
+        assert_eq!(
+            decode_kettle_heating_state(&frame("qhkENToyNjoxAAAAWHABEJx6AGg=")),
+            None
+        );
+        assert_eq!(kettle_heating_state_label(2), Some("Keeping warm"));
+        assert_eq!(kettle_heating_state_label(7), None);
+        // Keep warm: H7175 (off, 30 min) and H7170 (on, 120 total, 98 left)
+        assert_eq!(
+            decode_kettle_keep_warm(&frame("qiIAAB4eAAAAAAAAAAAAAAAAAIg=")),
+            Some((false, 30, 30))
+        );
+        assert_eq!(
+            decode_kettle_keep_warm(&frame("qiIBAHhiAAAAAAAAAAAAAAAAAJM=")),
+            Some((true, 120, 98))
+        );
+        // H7175 app write echo (multiSync), keep warm turned on
+        assert_eq!(
+            decode_kettle_keep_warm(&frame("OiIBAB4eAAAAAAAAAAAAAAAAABk=")),
+            Some((true, 30, 30))
+        );
+        assert_eq!(decode_kettle_keep_warm(&[0xAA, 0x22, 0x00]), None);
+        // Scheduled start: set, then cancelled (H7175 captures)
+        assert_eq!(
+            decode_kettle_heating_state(&frame("qhkGAAAAAAAAAAAAAAAAAAAAALU=")),
+            Some(6)
+        );
+        assert_eq!(kettle_heating_state_label(6), Some("Scheduled"));
+        assert_eq!(
+            decode_kettle_schedule(&frame("qiMBASxrFkBuAAAAAAAAAAAAAPY=")),
+            Some((true, 300, [0x6B, 0x16, 0x40, 0x6E]))
+        );
+        assert_eq!(
+            decode_kettle_schedule(&frame("qiMAASxrFkBuAAAAAAAAAAAAAPc=")),
+            Some((false, 300, [0x6B, 0x16, 0x40, 0x6E]))
+        );
+        assert_eq!(
+            decode_kettle_schedule(&frame("qiMBAO9rFjISAAAAAAAAAAAAADo=")),
+            Some((true, 239, [0x6B, 0x16, 0x32, 0x12]))
+        );
+        assert_eq!(
+            decode_kettle_schedule(&frame("qiMAAAAAAAAAAAAAAAAAAAAAAIk=")),
+            Some((false, 0, [0, 0, 0, 0]))
+        );
+        assert_eq!(decode_kettle_schedule(&[0xAA, 0x23, 0x01, 0x01]), None);
+        // Out of water: only status 01
+        assert_eq!(
+            decode_kettle_out_of_water(&frame("qhcAAQAAAAAAAAAAAAAAAAAAALw=")),
+            Some(true)
+        );
+        assert_eq!(
+            decode_kettle_out_of_water(&frame("qhcAAAAAAAAAAAAAAAAAAAAAAL0=")),
+            Some(false)
+        );
+        assert_eq!(
+            decode_kettle_out_of_water(&frame("qhcAAgIAAAAAAAAAAAAAAAAAAL0=")),
+            Some(false)
+        );
+        assert_eq!(
+            decode_kettle_out_of_water(&[0xAA, 0x17, 0x00, 0x03, 0x00]),
+            None
+        );
+        assert!(!is_kettle_on_base_frame(&[0xAA, 0x10, 0x01]));
     }
 }

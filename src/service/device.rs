@@ -1,4 +1,8 @@
-use crate::ble::NotifyHumidifierNightlightParams;
+use crate::ble::{
+    decode_kettle_heating_state, decode_kettle_keep_warm, decode_kettle_on_base,
+    decode_kettle_out_of_water, decode_kettle_schedule, is_kettle_on_base_frame,
+    NotifyHumidifierNightlightParams,
+};
 use crate::commands::serve::POLL_INTERVAL;
 use crate::lan_api::{DeviceColor, DeviceStatus as LanDeviceStatus, LanDevice};
 use crate::platform_api::{
@@ -41,9 +45,34 @@ pub struct Device {
     pub humidifier_work_mode: Option<u8>,
     pub humidifier_param_by_mode: HashMap<u8, u8>,
 
+    /// Kettle (H7175) on-base flag from its IoT status frames
+    pub kettle_on_base: Option<bool>,
+    /// Kettle (H7175) boil-dry flag from the same frame
+    pub kettle_out_of_water: Option<bool>,
+    /// Kettle (H7175) heating state, `AA 19` (0 idle, 1 heating, 2 keeping warm)
+    pub kettle_heating_state: Option<u8>,
+    /// Kettle (H7175) keep warm (enabled, total, remaining minutes), `AA 22`
+    pub kettle_keep_warm: Option<(bool, u8, u8)>,
+    /// Kettle (H7175) scheduled start, `AA 23`
+    pub kettle_schedule: Option<KettleSchedule>,
+
     pub last_polled: Option<DateTime<Utc>>,
 
     active_scene: Option<ActiveSceneInfo>,
+}
+
+/// A kettle's scheduled start. The frame carries the minutes from when
+/// the schedule was set, and status reports repeat that stale value
+/// (seen 2026-12-06), so the start is computed only from the push sent
+/// when the schedule is set (`multiSync`) and kept while later frames
+/// repeat the same schedule. A schedule first seen in a status report
+/// (e.g. after a bridge restart) has no known start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KettleSchedule {
+    pub enabled: bool,
+    pub minutes: u16,
+    pub id: [u8; 4],
+    pub start: Option<DateTime<Utc>>,
 }
 
 impl std::fmt::Display for Device {
@@ -179,6 +208,73 @@ impl Device {
 
     pub fn set_nightlight_state(&mut self, params: NotifyHumidifierNightlightParams) {
         self.nightlight_state.replace(params);
+    }
+
+    pub fn set_kettle_on_base(&mut self, on_base: bool) {
+        self.kettle_on_base.replace(on_base);
+    }
+
+    /// Update the kettle (H7175) fields from one IoT frame. `fresh` is true
+    /// for the push sent when a setting changes (`multiSync`), false for
+    /// status reports, which may repeat stale values.
+    pub fn apply_kettle_frame(&mut self, bytes: &[u8], fresh: bool) {
+        if let Some(on_base) = decode_kettle_on_base(bytes) {
+            self.set_kettle_on_base(on_base);
+            if let Some(dry) = decode_kettle_out_of_water(bytes) {
+                self.set_kettle_out_of_water(dry);
+            }
+        } else if is_kettle_on_base_frame(bytes) {
+            log::warn!("Unrecognized kettle on-base frame {bytes:02X?} for {self}");
+        }
+        if let Some(state) = decode_kettle_heating_state(bytes) {
+            self.set_kettle_heating_state(state);
+        }
+        if let Some(keep_warm) = decode_kettle_keep_warm(bytes) {
+            self.set_kettle_keep_warm(keep_warm);
+        }
+        if let Some((enabled, minutes, id)) = decode_kettle_schedule(bytes) {
+            self.set_kettle_schedule(enabled, minutes, id, Utc::now(), fresh);
+        }
+    }
+
+    pub fn set_kettle_schedule(
+        &mut self,
+        enabled: bool,
+        minutes: u16,
+        id: [u8; 4],
+        now: DateTime<Utc>,
+        fresh: bool,
+    ) {
+        let known_start = self
+            .kettle_schedule
+            .as_ref()
+            .filter(|s| s.enabled == enabled && s.id == id)
+            .map(|s| s.start);
+        let start = match known_start {
+            // Same schedule: a known start stays; an unknown one can be
+            // filled in by a fresh push
+            Some(Some(start)) => Some(start),
+            _ if enabled && fresh => Some(now + chrono::Duration::minutes(minutes as i64)),
+            _ => None,
+        };
+        self.kettle_schedule.replace(KettleSchedule {
+            enabled,
+            minutes,
+            id,
+            start,
+        });
+    }
+
+    pub fn set_kettle_heating_state(&mut self, state: u8) {
+        self.kettle_heating_state.replace(state);
+    }
+
+    pub fn set_kettle_keep_warm(&mut self, keep_warm: (bool, u8, u8)) {
+        self.kettle_keep_warm.replace(keep_warm);
+    }
+
+    pub fn set_kettle_out_of_water(&mut self, out_of_water: bool) {
+        self.kettle_out_of_water.replace(out_of_water);
     }
 
     pub fn set_target_humidity(&mut self, percent: u8) {
@@ -609,5 +705,43 @@ mod test {
 
         let device = Device::new("H6127", "ce");
         assert_eq!(device.name(), "H6127_CE");
+    }
+}
+
+#[cfg(test)]
+mod kettle_schedule_test {
+    use super::*;
+
+    fn t(min: i64) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339("2026-12-07T00:13:17Z")
+            .unwrap()
+            .with_timezone(&Utc)
+            + chrono::Duration::minutes(min)
+    }
+
+    #[test]
+    fn schedule_start_is_kept_across_repeats() {
+        let mut d = Device::default();
+        let id = [0x6B, 0x16, 0x40, 0x6E];
+        d.set_kettle_schedule(true, 300, id, t(0), true);
+        assert_eq!(d.kettle_schedule.as_ref().unwrap().start, Some(t(300)));
+        // A later status report repeating the stale minutes keeps the start
+        d.set_kettle_schedule(true, 300, id, t(45), false);
+        assert_eq!(d.kettle_schedule.as_ref().unwrap().start, Some(t(300)));
+        // Cancelling clears the start
+        d.set_kettle_schedule(false, 300, id, t(46), true);
+        let s = d.kettle_schedule.as_ref().unwrap();
+        assert!(!s.enabled);
+        assert_eq!(s.start, None);
+    }
+
+    #[test]
+    fn schedule_from_status_report_has_no_start() {
+        // After a bridge restart, a status report repeats stale minutes
+        let mut d = Device::default();
+        let id = [0x6B, 0x16, 0x24, 0xF2];
+        d.set_kettle_schedule(true, 179, id, t(60), false);
+        assert_eq!(d.kettle_schedule.as_ref().unwrap().start, None);
+        assert!(d.kettle_schedule.as_ref().unwrap().enabled);
     }
 }

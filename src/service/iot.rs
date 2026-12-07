@@ -416,6 +416,12 @@ async fn run_iot_subscriber(
 
                                 if let Some(op) = &packet.op {
                                     for cmd in &op.command {
+                                        if sku == "H7175" {
+                                            device.apply_kettle_frame(
+                                                cmd.as_bytes(),
+                                                packet.cmd.as_deref() == Some("multiSync"),
+                                            );
+                                        }
                                         let decoded = cmd.decode_for_sku(sku);
                                         log::debug!("Decoded: {decoded:?} for {sku}");
                                         match decoded {

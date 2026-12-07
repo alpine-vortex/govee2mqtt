@@ -1,3 +1,4 @@
+use crate::ble::kettle_heating_state_label;
 use crate::commands::serve::POLL_INTERVAL;
 use crate::hass_mqtt::base::{Device, EntityConfig, Origin};
 use crate::hass_mqtt::humidifier::DEVICE_CLASS_HUMIDITY;
@@ -307,5 +308,113 @@ impl EntityInstance for DeviceStatusDiagnostic {
             client.publish_obj(topic, attributes).await?;
         }
         Ok(())
+    }
+}
+
+/// Which kettle (H7175) IoT status value a [KettleSensor] shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KettleValue {
+    /// `AA 19`: Idle, Heating or Keeping warm
+    HeatingState,
+    /// `AA 22`: keep-warm minutes left; 0 while keep warm is off
+    KeepWarmRemaining,
+    /// `AA 23`: when a scheduled start begins; unknown while none is set
+    ScheduledStart,
+}
+
+/// A kettle (H7175) sensor decoded from its IoT status frames.
+/// Unknown (nothing published) until the first frame after a restart.
+pub struct KettleSensor {
+    sensor: SensorConfig,
+    value: KettleValue,
+    device_id: String,
+    state: StateHandle,
+}
+
+impl KettleSensor {
+    pub fn new(device: &ServiceDevice, state: &StateHandle, value: KettleValue) -> Self {
+        let device_class = match value {
+            KettleValue::ScheduledStart => Some("timestamp"),
+            _ => None,
+        };
+        let (suffix, name, icon, unit) = match value {
+            KettleValue::HeatingState => {
+                ("heating-state", "Heating State", "mdi:kettle-steam", None)
+            }
+            KettleValue::KeepWarmRemaining => (
+                "keep-warm-remaining",
+                "Keep Warm Remaining",
+                "mdi:timer-sand",
+                Some("min"),
+            ),
+            KettleValue::ScheduledStart => (
+                "scheduled-start",
+                "Scheduled Start",
+                "mdi:clock-start",
+                None,
+            ),
+        };
+        let unique_id = format!("sensor-{id}-{suffix}", id = topic_safe_id(device));
+
+        Self {
+            sensor: SensorConfig {
+                base: EntityConfig {
+                    availability_topic: availability_topic(),
+                    name: Some(name.to_string()),
+                    entity_category: None,
+                    origin: Origin::default(),
+                    device: Device::for_device(device),
+                    unique_id: unique_id.clone(),
+                    device_class,
+                    icon: Some(icon.to_string()),
+                },
+                state_topic: format!("gv2mqtt/sensor/{unique_id}/state"),
+                state_class: None,
+                unit_of_measurement: unit,
+                json_attributes_topic: None,
+            },
+            value,
+            device_id: device.id.to_string(),
+            state: state.clone(),
+        }
+    }
+}
+
+#[async_trait]
+impl EntityInstance for KettleSensor {
+    async fn publish_config(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
+        self.sensor.publish(state, client).await
+    }
+
+    async fn notify_state(&self, client: &HassClient) -> anyhow::Result<()> {
+        let Some(device) = self.state.device_by_id(&self.device_id).await else {
+            return Ok(());
+        };
+        let value = match self.value {
+            KettleValue::HeatingState => device
+                .kettle_heating_state
+                .and_then(kettle_heating_state_label)
+                .map(|label| label.to_string()),
+            KettleValue::KeepWarmRemaining => {
+                device.kettle_keep_warm.map(|(enabled, _total, remaining)| {
+                    if enabled { remaining } else { 0 }.to_string()
+                })
+            }
+            // HA reads the payload "None" as unknown
+            KettleValue::ScheduledStart => {
+                device
+                    .kettle_schedule
+                    .as_ref()
+                    .map(|s| match (s.enabled, s.start) {
+                        (true, Some(start)) => start.to_rfc3339(),
+                        _ => "None".to_string(),
+                    })
+            }
+        };
+        match value {
+            Some(value) => self.sensor.notify_state(client, &value).await,
+            // Not reported yet: leave HA's state as unknown
+            None => Ok(()),
+        }
     }
 }
