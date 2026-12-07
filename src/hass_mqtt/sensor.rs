@@ -401,13 +401,15 @@ impl EntityInstance for KettleSensor {
                 })
             }
             // HA reads the payload "None" as unknown
-            KettleValue::ScheduledStart => device.kettle_schedule.as_ref().map(|s| {
-                if s.enabled {
-                    s.start.to_rfc3339()
-                } else {
-                    "None".to_string()
-                }
-            }),
+            KettleValue::ScheduledStart => {
+                device
+                    .kettle_schedule
+                    .as_ref()
+                    .map(|s| match (s.enabled, s.start) {
+                        (true, Some(start)) => start.to_rfc3339(),
+                        _ => "None".to_string(),
+                    })
+            }
         };
         match value {
             Some(value) => self.sensor.notify_state(client, &value).await,

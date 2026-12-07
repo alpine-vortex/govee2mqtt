@@ -61,15 +61,18 @@ pub struct Device {
     active_scene: Option<ActiveSceneInfo>,
 }
 
-/// A kettle's scheduled start. The frame carries minutes from now, so
-/// the start time is computed when the frame first arrives, and kept
-/// while later frames repeat the same schedule.
+/// A kettle's scheduled start. The frame carries the minutes from when
+/// the schedule was set, and status reports repeat that stale value
+/// (seen 2026-12-06), so the start is computed only from the push sent
+/// when the schedule is set (`multiSync`) and kept while later frames
+/// repeat the same schedule. A schedule first seen in a status report
+/// (e.g. after a bridge restart) has no known start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KettleSchedule {
     pub enabled: bool,
     pub minutes: u16,
     pub id: [u8; 4],
-    pub start: DateTime<Utc>,
+    pub start: Option<DateTime<Utc>>,
 }
 
 impl std::fmt::Display for Device {
@@ -211,8 +214,10 @@ impl Device {
         self.kettle_on_base.replace(on_base);
     }
 
-    /// Update the kettle (H7175) fields from one IoT status frame.
-    pub fn apply_kettle_frame(&mut self, bytes: &[u8]) {
+    /// Update the kettle (H7175) fields from one IoT frame. `fresh` is true
+    /// for the push sent when a setting changes (`multiSync`), false for
+    /// status reports, which may repeat stale values.
+    pub fn apply_kettle_frame(&mut self, bytes: &[u8], fresh: bool) {
         if let Some(on_base) = decode_kettle_on_base(bytes) {
             self.set_kettle_on_base(on_base);
             if let Some(dry) = decode_kettle_out_of_water(bytes) {
@@ -228,7 +233,7 @@ impl Device {
             self.set_kettle_keep_warm(keep_warm);
         }
         if let Some((enabled, minutes, id)) = decode_kettle_schedule(bytes) {
-            self.set_kettle_schedule(enabled, minutes, id, Utc::now());
+            self.set_kettle_schedule(enabled, minutes, id, Utc::now(), fresh);
         }
     }
 
@@ -238,20 +243,25 @@ impl Device {
         minutes: u16,
         id: [u8; 4],
         now: DateTime<Utc>,
+        fresh: bool,
     ) {
-        let same = self
+        let known_start = self
             .kettle_schedule
             .as_ref()
-            .map(|s| s.enabled == enabled && s.minutes == minutes && s.id == id)
-            .unwrap_or(false);
-        if same {
-            return;
-        }
+            .filter(|s| s.enabled == enabled && s.id == id)
+            .map(|s| s.start);
+        let start = match known_start {
+            // Same schedule: a known start stays; an unknown one can be
+            // filled in by a fresh push
+            Some(Some(start)) => Some(start),
+            _ if enabled && fresh => Some(now + chrono::Duration::minutes(minutes as i64)),
+            _ => None,
+        };
         self.kettle_schedule.replace(KettleSchedule {
             enabled,
             minutes,
             id,
-            start: now + chrono::Duration::minutes(minutes as i64),
+            start,
         });
     }
 
@@ -702,21 +712,36 @@ mod test {
 mod kettle_schedule_test {
     use super::*;
 
+    fn t(min: i64) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339("2026-12-07T00:13:17Z")
+            .unwrap()
+            .with_timezone(&Utc)
+            + chrono::Duration::minutes(min)
+    }
+
     #[test]
     fn schedule_start_is_kept_across_repeats() {
         let mut d = Device::default();
-        let t0 = DateTime::parse_from_rfc3339("2026-12-07T00:13:17Z")
-            .unwrap()
-            .with_timezone(&Utc);
         let id = [0x6B, 0x16, 0x40, 0x6E];
-        d.set_kettle_schedule(true, 300, id, t0);
-        let start = d.kettle_schedule.as_ref().unwrap().start;
-        assert_eq!(start, t0 + chrono::Duration::minutes(300));
-        // A later repeat of the same frame does not move the start
-        d.set_kettle_schedule(true, 300, id, t0 + chrono::Duration::minutes(45));
-        assert_eq!(d.kettle_schedule.as_ref().unwrap().start, start);
-        // Cancelling is a change
-        d.set_kettle_schedule(false, 300, id, t0 + chrono::Duration::minutes(46));
-        assert!(!d.kettle_schedule.as_ref().unwrap().enabled);
+        d.set_kettle_schedule(true, 300, id, t(0), true);
+        assert_eq!(d.kettle_schedule.as_ref().unwrap().start, Some(t(300)));
+        // A later status report repeating the stale minutes keeps the start
+        d.set_kettle_schedule(true, 300, id, t(45), false);
+        assert_eq!(d.kettle_schedule.as_ref().unwrap().start, Some(t(300)));
+        // Cancelling clears the start
+        d.set_kettle_schedule(false, 300, id, t(46), true);
+        let s = d.kettle_schedule.as_ref().unwrap();
+        assert!(!s.enabled);
+        assert_eq!(s.start, None);
+    }
+
+    #[test]
+    fn schedule_from_status_report_has_no_start() {
+        // After a bridge restart, a status report repeats stale minutes
+        let mut d = Device::default();
+        let id = [0x6B, 0x16, 0x24, 0xF2];
+        d.set_kettle_schedule(true, 179, id, t(60), false);
+        assert_eq!(d.kettle_schedule.as_ref().unwrap().start, None);
+        assert!(d.kettle_schedule.as_ref().unwrap().enabled);
     }
 }
