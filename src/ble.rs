@@ -518,9 +518,12 @@ pub fn kettle_heating_state_label(state: u8) -> Option<&'static str> {
 
 /// Kettle keep-warm frame `AA 22 <enabled> 00 <total> <remaining> ..`
 /// (upstream PR #734, H7170). Returns (enabled, total, remaining) minutes.
+/// The H7175 also echoes the app's write as `3A 22 ..` in a `multiSync`
+/// push: turning keep warm on at 16:11 on 2026-12-06 arrived only as
+/// `3A 22 01 00 1E 1E`, and turning it off as `AA 22 00 00 1E 1E`.
 pub fn decode_kettle_keep_warm(data: &[u8]) -> Option<(bool, u8, u8)> {
     match data {
-        [0xAA, 0x22, enabled @ (0x00 | 0x01), 0x00, total, remaining, ..] => {
+        [0xAA | 0x3A, 0x22, enabled @ (0x00 | 0x01), 0x00, total, remaining, ..] => {
             Some((*enabled == 1, *total, *remaining))
         }
         _ => None,
@@ -754,6 +757,11 @@ mod kettle_on_base_test {
         assert_eq!(
             decode_kettle_keep_warm(&frame("qiIBAHhiAAAAAAAAAAAAAAAAAJM=")),
             Some((true, 120, 98))
+        );
+        // H7175 app write echo (multiSync), keep warm turned on
+        assert_eq!(
+            decode_kettle_keep_warm(&frame("OiIBAB4eAAAAAAAAAAAAAAAAABk=")),
+            Some((true, 30, 30))
         );
         assert_eq!(decode_kettle_keep_warm(&[0xAA, 0x22, 0x00]), None);
         // Out of water: only status 01
