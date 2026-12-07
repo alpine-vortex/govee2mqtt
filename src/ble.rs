@@ -482,6 +482,16 @@ pub fn decode_kettle_on_base(data: &[u8]) -> Option<bool> {
     }
 }
 
+/// Out of water (boil-dry) from the same `AA 17 00 <status>` frame:
+/// status `01` until the kettle is lifted (`02`) or reports `00`.
+pub fn decode_kettle_out_of_water(data: &[u8]) -> Option<bool> {
+    match data {
+        [0xAA, 0x17, 0x00, 0x01, _, ..] => Some(true),
+        [0xAA, 0x17, 0x00, 0x00 | 0x02, _, ..] => Some(false),
+        _ => None,
+    }
+}
+
 pub fn is_kettle_on_base_frame(data: &[u8]) -> bool {
     data.starts_with(&[0xAA, 0x17])
 }
@@ -681,6 +691,23 @@ mod kettle_on_base_test {
         assert_eq!(decode_kettle_on_base(&[0xAA, 0x17, 0x00, 0x03, 0x00]), None);
         assert_eq!(decode_kettle_on_base(&[0xAA, 0x17, 0x01, 0x00, 0x00]), None);
         assert!(is_kettle_on_base_frame(&[0xAA, 0x17, 0x00]));
+        // Out of water: only status 01
+        assert_eq!(
+            decode_kettle_out_of_water(&frame("qhcAAQAAAAAAAAAAAAAAAAAAALw=")),
+            Some(true)
+        );
+        assert_eq!(
+            decode_kettle_out_of_water(&frame("qhcAAAAAAAAAAAAAAAAAAAAAAL0=")),
+            Some(false)
+        );
+        assert_eq!(
+            decode_kettle_out_of_water(&frame("qhcAAgIAAAAAAAAAAAAAAAAAAL0=")),
+            Some(false)
+        );
+        assert_eq!(
+            decode_kettle_out_of_water(&[0xAA, 0x17, 0x00, 0x03, 0x00]),
+            None
+        );
         assert!(!is_kettle_on_base_frame(&[0xAA, 0x10, 0x01]));
     }
 }

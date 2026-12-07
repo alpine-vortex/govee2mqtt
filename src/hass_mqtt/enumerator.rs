@@ -1,5 +1,5 @@
 use crate::hass_mqtt::base::{Device, EntityConfig, Origin};
-use crate::hass_mqtt::binary_sensor::KettleOnBase;
+use crate::hass_mqtt::binary_sensor::{KettleBinarySensor, KettleFlag};
 use crate::hass_mqtt::button::ButtonConfig;
 use crate::hass_mqtt::climate::TargetTemperatureEntity;
 use crate::hass_mqtt::humidifier::Humidifier;
@@ -158,7 +158,8 @@ pub async fn enumerate_entities_for_device(
     entities.add(ButtonConfig::request_platform_data_for_device(d));
 
     if d.sku == "H7175" {
-        entities.add(KettleOnBase::new(d, state));
+        entities.add(KettleBinarySensor::new(d, state, KettleFlag::OnBase));
+        entities.add(KettleBinarySensor::new(d, state, KettleFlag::OutOfWater));
     }
 
     if d.supports_rgb() || d.get_color_temperature_range().is_some() || d.supports_brightness() {

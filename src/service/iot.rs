@@ -1,6 +1,6 @@
 use crate::ble::{
-    decode_kettle_on_base, is_kettle_on_base_frame, Base64HexBytes, GoveeBlePacket,
-    HumidifierAutoMode, NotifyHumidifierMode,
+    decode_kettle_on_base, decode_kettle_out_of_water, is_kettle_on_base_frame, Base64HexBytes,
+    GoveeBlePacket, HumidifierAutoMode, NotifyHumidifierMode,
 };
 use crate::lan_api::{DeviceColor, DeviceStatus};
 use crate::platform_api::from_json;
@@ -423,6 +423,10 @@ async fn run_iot_subscriber(
                                             let bytes = cmd.as_bytes();
                                             if let Some(on_base) = decode_kettle_on_base(bytes) {
                                                 device.set_kettle_on_base(on_base);
+                                                if let Some(dry) = decode_kettle_out_of_water(bytes)
+                                                {
+                                                    device.set_kettle_out_of_water(dry);
+                                                }
                                             } else if is_kettle_on_base_frame(bytes) {
                                                 log::warn!(
                                                     "Unrecognized kettle on-base frame {bytes:02X?} for {sku}"

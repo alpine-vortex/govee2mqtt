@@ -43,6 +43,8 @@ pub struct Device {
 
     /// Kettle (H7175) on-base flag from its IoT status frames
     pub kettle_on_base: Option<bool>,
+    /// Kettle (H7175) boil-dry flag from the same frame
+    pub kettle_out_of_water: Option<bool>,
 
     pub last_polled: Option<DateTime<Utc>>,
 
@@ -186,6 +188,10 @@ impl Device {
 
     pub fn set_kettle_on_base(&mut self, on_base: bool) {
         self.kettle_on_base.replace(on_base);
+    }
+
+    pub fn set_kettle_out_of_water(&mut self, out_of_water: bool) {
+        self.kettle_out_of_water.replace(out_of_water);
     }
 
     pub fn set_target_humidity(&mut self, percent: u8) {
