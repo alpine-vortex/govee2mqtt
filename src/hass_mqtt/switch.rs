@@ -1,6 +1,5 @@
 use crate::hass_mqtt::base::{Device, EntityConfig, Origin};
 use crate::hass_mqtt::instance::{publish_entity_config, EntityInstance};
-use crate::platform_api::DeviceCapability;
 use crate::service::device::Device as ServiceDevice;
 use crate::service::hass::{
     availability_topic, camel_case_to_space_separated, switch_instance_state_topic, topic_safe_id,
@@ -11,6 +10,8 @@ use async_trait::async_trait;
 use serde::Serialize;
 use serde_json::json;
 
+pub const KETTLE_SOUND_INSTANCE: &str = "kettleSound";
+
 #[derive(Serialize, Clone, Debug)]
 pub struct SwitchConfig {
     #[serde(flatten)]
@@ -20,27 +21,22 @@ pub struct SwitchConfig {
 }
 
 impl SwitchConfig {
-    pub async fn for_device(
-        device: &ServiceDevice,
-        instance: &DeviceCapability,
-    ) -> anyhow::Result<Self> {
-        let command_topic = format!(
-            "gv2mqtt/switch/{id}/command/{inst}",
-            id = topic_safe_id(device),
-            inst = instance.instance
-        );
-        let state_topic = switch_instance_state_topic(device, &instance.instance);
+    fn for_device(device: &ServiceDevice, instance: &str) -> Self {
+        let id = topic_safe_id(device);
+        let command_topic = format!("gv2mqtt/switch/{id}/command/{instance}");
+        let state_topic = switch_instance_state_topic(device, instance);
         let availability_topic = availability_topic();
-        let unique_id = format!(
-            "gv2mqtt-{id}-{inst}",
-            id = topic_safe_id(device),
-            inst = instance.instance
-        );
+        let unique_id = format!("gv2mqtt-{id}-{instance}");
+        let name = if instance == KETTLE_SOUND_INSTANCE {
+            "Sound".to_string()
+        } else {
+            camel_case_to_space_separated(instance)
+        };
 
-        Ok(Self {
+        Self {
             base: EntityConfig {
                 availability_topic,
-                name: Some(camel_case_to_space_separated(&instance.instance)),
+                name: Some(name),
                 device_class: None,
                 origin: Origin::default(),
                 device: Device::for_device(device),
@@ -50,7 +46,7 @@ impl SwitchConfig {
             },
             command_topic,
             state_topic,
-        })
+        }
     }
 
     pub async fn publish(&self, state: &StateHandle, client: &HassClient) -> anyhow::Result<()> {
@@ -66,18 +62,13 @@ pub struct CapabilitySwitch {
 }
 
 impl CapabilitySwitch {
-    pub async fn new(
-        device: &ServiceDevice,
-        state: &StateHandle,
-        instance: &DeviceCapability,
-    ) -> anyhow::Result<Self> {
-        let switch = SwitchConfig::for_device(device, instance).await?;
-        Ok(Self {
-            switch,
+    pub fn new(device: &ServiceDevice, state: &StateHandle, instance: &str) -> Self {
+        Self {
+            switch: SwitchConfig::for_device(device, instance),
             device_id: device.id.to_string(),
             state: state.clone(),
-            instance_name: instance.instance.to_string(),
-        })
+            instance_name: instance.to_string(),
+        }
     }
 }
 
@@ -101,6 +92,15 @@ impl EntityInstance for CapabilitySwitch {
                         &self.switch.state_topic,
                         if state.on { "ON" } else { "OFF" },
                     )
+                    .await?;
+            }
+            return Ok(());
+        }
+
+        if self.instance_name == KETTLE_SOUND_INSTANCE {
+            if let Some(enabled) = device.kettle_sound {
+                client
+                    .publish(&self.switch.state_topic, if enabled { "ON" } else { "OFF" })
                     .await?;
             }
             return Ok(());

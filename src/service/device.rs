@@ -1,7 +1,7 @@
 use crate::ble::{
     decode_kettle_heating_state, decode_kettle_keep_warm, decode_kettle_on_base,
-    decode_kettle_out_of_water, decode_kettle_schedule, is_kettle_on_base_frame,
-    NotifyHumidifierNightlightParams,
+    decode_kettle_out_of_water, decode_kettle_schedule, decode_kettle_sound,
+    is_kettle_on_base_frame, NotifyHumidifierNightlightParams,
 };
 use crate::commands::serve::POLL_INTERVAL;
 use crate::lan_api::{DeviceColor, DeviceStatus as LanDeviceStatus, LanDevice};
@@ -55,6 +55,8 @@ pub struct Device {
     pub kettle_keep_warm: Option<(bool, u8, u8)>,
     /// Kettle (H7175) scheduled start, `AA 23`
     pub kettle_schedule: Option<KettleSchedule>,
+    /// Kettle (H7175) sound setting, `AA 1F 06`
+    pub kettle_sound: Option<bool>,
 
     pub last_polled: Option<DateTime<Utc>>,
 
@@ -231,6 +233,9 @@ impl Device {
         }
         if let Some(keep_warm) = decode_kettle_keep_warm(bytes) {
             self.set_kettle_keep_warm(keep_warm);
+        }
+        if let Some(enabled) = decode_kettle_sound(bytes) {
+            self.kettle_sound = Some(enabled);
         }
         if let Some((enabled, minutes, id)) = decode_kettle_schedule(bytes) {
             self.set_kettle_schedule(enabled, minutes, id, Utc::now(), fresh);

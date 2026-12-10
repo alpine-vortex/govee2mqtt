@@ -4,6 +4,7 @@ use crate::hass_mqtt::humidifier::{mqtt_device_set_work_mode, mqtt_humidifier_se
 use crate::hass_mqtt::instance::EntityList;
 use crate::hass_mqtt::number::mqtt_number_command;
 use crate::hass_mqtt::select::mqtt_set_mode_scene;
+use crate::hass_mqtt::switch::KETTLE_SOUND_INSTANCE;
 use crate::lan_api::DeviceColor;
 use crate::opt_env_var;
 use crate::platform_api::{from_json, DeviceType};
@@ -453,6 +454,8 @@ async fn mqtt_switch_command(
 
     if instance == "powerSwitch" {
         state.device_power_on(&device, on).await?;
+    } else if instance == KETTLE_SOUND_INSTANCE {
+        state.kettle_set_sound(&device, on).await?;
     } else if let Some(client) = state.get_platform_client().await {
         if let Some(http_dev) = &device.http_device_info {
             client.set_toggle_state(http_dev, &instance, on).await?;

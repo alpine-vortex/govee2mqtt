@@ -1,4 +1,6 @@
-use crate::ble::{Base64HexBytes, SetHumidifierMode, SetHumidifierNightlightParams};
+use crate::ble::{
+    kettle_sound_command, Base64HexBytes, SetHumidifierMode, SetHumidifierNightlightParams,
+};
 use crate::lan_api::{Client as LanClient, DeviceStatus as LanDeviceStatus, LanDevice};
 use crate::platform_api::{DeviceCapability, DeviceType, GoveeApiClient};
 use crate::service::coordinator::Coordinator;
@@ -461,6 +463,29 @@ impl State {
             }
         }
         anyhow::bail!("Unable to control color temperature for {device}");
+    }
+
+    pub async fn kettle_set_sound(
+        self: &Arc<Self>,
+        device: &Device,
+        enabled: bool,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            device.sku == "H7175",
+            "{device} does not support kettle sound control"
+        );
+        let iot = self
+            .get_iot_client()
+            .await
+            .context("Govee IoT is unavailable")?;
+        let info = device
+            .undoc_device_info
+            .as_ref()
+            .context("No Govee IoT device information for kettle sound control")?;
+        // Wait for the kettle's report to update the switch state.
+        iot.send_real(&info.entry, kettle_sound_command(enabled).base64())
+            .await
+            .context("Setting kettle sound")
     }
 
     // FIXME: this function probably shouldn't exist here

@@ -492,6 +492,22 @@ pub fn decode_kettle_out_of_water(data: &[u8]) -> Option<bool> {
     }
 }
 
+/// The H7175 reports its sound setting as AA 1F 06 followed by 0 or 1.
+pub fn decode_kettle_sound(data: &[u8]) -> Option<bool> {
+    match data {
+        [0xAA, 0x1F, 0x06, enabled @ (0x00 | 0x01), ..]
+            if data.len() == 20 && calculate_checksum(data) == 0 =>
+        {
+            Some(*enabled == 1)
+        }
+        _ => None,
+    }
+}
+
+pub fn kettle_sound_command(enabled: bool) -> Base64HexBytes {
+    Base64HexBytes::with_bytes(vec![0x33, 0x1F, 0x06, u8::from(enabled)])
+}
+
 /// Kettle heating state from the status form of `AA 19 <state> 00 ..`
 /// (upstream PR #734, H7170): 00 idle, 01 heating, 02 target reached and
 /// keeping warm. The H7175 also sends 06 while a scheduled start is set
@@ -713,6 +729,33 @@ mod kettle_on_base_test {
 
     fn frame(b64: &str) -> Vec<u8> {
         data_encoding::BASE64.decode(b64.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn kettle_sound_reports_and_commands() {
+        assert_eq!(
+            decode_kettle_sound(&frame("qh8GAAAAAAAAAAAAAAAAAAAAALM=")),
+            Some(false)
+        );
+        assert_eq!(
+            decode_kettle_sound(&frame("qh8GAQAAAAAAAAAAAAAAAAAAALI=")),
+            Some(true)
+        );
+        assert_eq!(
+            decode_kettle_sound(&frame("qh8IAQAAAAAAAAAAAAAAAAAAALw=")),
+            None
+        );
+        assert_eq!(decode_kettle_sound(&[0xAA, 0x1F, 0x06, 0x01]), None);
+        let mut corrupt = frame("qh8GAQAAAAAAAAAAAAAAAAAAALI=");
+        corrupt[3] = 0;
+        assert_eq!(decode_kettle_sound(&corrupt), None);
+        let on = kettle_sound_command(true);
+        assert_eq!(
+            on.as_bytes(),
+            &[0x33, 0x1F, 0x06, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x2B]
+        );
+        assert_eq!(kettle_sound_command(false).as_bytes()[3], 0);
+        assert_eq!(kettle_sound_command(false).as_bytes()[19], 0x2A);
     }
 
     #[test]

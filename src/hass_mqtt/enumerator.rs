@@ -11,7 +11,7 @@ use crate::hass_mqtt::select::{SceneModeSelect, WorkModeSelect};
 use crate::hass_mqtt::sensor::{
     CapabilitySensor, DeviceStatusDiagnostic, GlobalFixedDiagnostic, KettleSensor, KettleValue,
 };
-use crate::hass_mqtt::switch::CapabilitySwitch;
+use crate::hass_mqtt::switch::{CapabilitySwitch, KETTLE_SOUND_INSTANCE};
 use crate::hass_mqtt::work_mode::ParsedWorkMode;
 use crate::platform_api::{DeviceCapability, DeviceCapabilityKind, DeviceType};
 use crate::service::device::Device as ServiceDevice;
@@ -165,6 +165,9 @@ pub async fn enumerate_entities_for_device(
         entities.add(KettleSensor::new(d, state, KettleValue::HeatingState));
         entities.add(KettleSensor::new(d, state, KettleValue::KeepWarmRemaining));
         entities.add(KettleSensor::new(d, state, KettleValue::ScheduledStart));
+        if d.undoc_device_info.is_some() {
+            entities.add(CapabilitySwitch::new(d, state, KETTLE_SOUND_INSTANCE));
+        }
     }
 
     if d.supports_rgb() || d.get_color_temperature_range().is_some() || d.supports_brightness() {
@@ -188,7 +191,7 @@ pub async fn enumerate_entities_for_device(
         for cap in &info.capabilities {
             match &cap.kind {
                 DeviceCapabilityKind::Toggle | DeviceCapabilityKind::OnOff => {
-                    entities.add(CapabilitySwitch::new(d, state, cap).await?);
+                    entities.add(CapabilitySwitch::new(d, state, &cap.instance));
                 }
                 DeviceCapabilityKind::ColorSetting
                 | DeviceCapabilityKind::SegmentColorSetting
